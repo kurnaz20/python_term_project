@@ -128,12 +128,12 @@ st.title("Istanbul Medical Waste Forecast")
 st.caption("When will the Odayeri treatment site run out of capacity? Change the assumptions on the left.")
 
 cards = st.columns(4)
-cards[0].metric("Waste in 2025", f"{series.iloc[-1]:,.0f} t", border=True, height="stretch")
-cards[1].metric("Forecast for 2035", f"{demand.iloc[-1]:,.0f} t",
-                f"{demand.iloc[-1] / series.iloc[-1] - 1:+.0%} from 2025", delta_color="off", border=True, height="stretch")
-cards[2].metric("Total capacity used in 2035", f"{demand.iloc[-1] / total_capacity:.0%}", border=True, height="stretch")
-cards[3].metric("Safe incineration share", f"{min(incineration * days / demand.max(), 1):.1%}", border=True, height="stretch",
-                help="With this share or less, incineration is enough until 2035.")
+cards[0].metric("Waste, 2025", f"{series.iloc[-1]:,.0f} t", border=True, height="stretch")
+cards[1].metric("Forecast, 2035", f"{demand.iloc[-1]:,.0f} t",
+                f"{demand.iloc[-1] / series.iloc[-1] - 1:+.0%}", delta_color="off", border=True, height="stretch")
+cards[2].metric("Capacity used, 2035", f"{demand.iloc[-1] / total_capacity:.0%}", border=True, height="stretch")
+cards[3].metric("Max. burn share", f"{min(incineration * days / demand.max(), 1):.1%}", border=True, height="stretch",
+                help="With this incineration share or less, the line is enough until 2035.")
 
 st.subheader("Odayeri capacity")
 lines = {
