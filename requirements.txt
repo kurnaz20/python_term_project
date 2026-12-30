@@ -1,6 +1,7 @@
 matplotlib
 pandas
 numpy
-streamlit
+streamlit>=1.69
 statsmodels
 openpyxl
+altair

@@ -3,107 +3,195 @@ ISL467E Term Project: medical waste forecast for Istanbul and Odayeri capacity
 Şevval Elif Kurnaz, Zeynep Özyürek
 """
 
+import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
-from statsmodels.tsa.arima.model import ARIMA
 
-TRAIN_END = 2019
-TEST_YEARS = [2020, 2022, 2023, 2024, 2025]  # 2021 is interpolated, so it is not tested
+from models import model_errors, test_forecasts
+
+DARK, PURPLE, LIGHT, PINK, GRAY = "#3B2A6B", "#8E7CC3", "#D3C7EC", "#C77DBB", "#9A94A8"
+SHARES = [0.15, 0.20, 0.25]
+DAY_OPTIONS = [365, 330, 300]
+
+st.set_page_config(page_title="Istanbul Medical Waste", page_icon="♻️", layout="wide")
 
 
+# ---------- Data ----------
 @st.cache_data
 def load_data():
     yearly = pd.read_excel("medical_waste_clean.xlsx", sheet_name="yearly", index_col="year")
+    districts = pd.read_excel("medical_waste_clean.xlsx", sheet_name="districts")
     forecast = pd.read_excel("forecast_2026_2035.xlsx", index_col="year")
-    return yearly["model_t"], forecast
+    return yearly, districts, forecast
 
 
-def last_observation(series, h):
-    """Repeat the last known value for h years."""
-    return np.repeat(series.iloc[-1], h)
-
-
-def gm11(series, h):
-    """GM(1,1) grey forecasting model."""
-    x0 = series.values
-    n = len(x0)
-    x1 = x0.cumsum()
-    z1 = (x1[1:] + x1[:-1]) / 2
-    B = np.column_stack([-z1, np.ones(n - 1)])
-    a, b = np.linalg.lstsq(B, x0[1:], rcond=None)[0]
-    k = np.arange(n + h)
-    x1_hat = (x0[0] - b / a) * np.exp(-a * k) + b / a
-    return np.diff(x1_hat)[-h:]
-
-
-def arima(series, h):
-    """ARIMA(0,1,0) with a constant yearly increase."""
-    return ARIMA(series.values, order=(0, 1, 0), trend="t").fit().forecast(h)
-
-
-MODELS = {"Last observation": last_observation, "GM(1,1)": gm11, "ARIMA(0,1,0)": arima}
-
-
-def model_errors(series):
-    """Train the models on 2004-2019 and return their 2020-2025 errors."""
-    train = series.loc[:TRAIN_END]
-    actual = series.loc[TEST_YEARS]
-    h = series.index[-1] - TRAIN_END
-
-    errors = {}
-    for name, model in MODELS.items():
-        predicted = pd.Series(model(train, h), index=range(TRAIN_END + 1, TRAIN_END + 1 + h))
-        error = (actual - predicted.loc[TEST_YEARS]).abs()
-        errors[name] = {
-            "MAE (t)": error.mean(),
-            "RMSE (t)": np.sqrt((error ** 2).mean()),
-            "MAPE (%)": (error / actual).mean() * 100,
-        }
-    return pd.DataFrame(errors).T
-
-
-def show_capacity(name, demand, capacity):
-    """Show the first year in which demand exceeds capacity, and the shortfall."""
+def first_shortfall(demand, capacity):
+    """Return the first year in which demand exceeds capacity and the missing tonnes."""
     over = demand[demand > capacity]
-    if over.empty:
+    return None if over.empty else (over.index[0], over.iloc[0] - capacity)
+
+
+# ---------- Page parts ----------
+def show_capacity(name, demand, capacity):
+    """Show one treatment line as a coloured box."""
+    shortfall = first_shortfall(demand, capacity)
+    if shortfall is None:
         st.success(f"**{name}**  \nEnough for 10 years")
     else:
-        st.error(f"**{name}**  \n{over.index[0]}: short by {over.iloc[0] - capacity:.0f} t")
+        st.error(f"**{name}**  \n{shortfall[0]}: short by {shortfall[1]:,.0f} t")
 
 
-series, forecast = load_data()
+def year_axis():
+    return alt.X("year:Q", title=None, axis=alt.Axis(format="d", grid=False), scale=alt.Scale(nice=False))
 
-st.title("Istanbul Medical Waste Forecast")
+
+def forecast_chart(actual, demand, forecast, capacity):
+    """Past waste, the forecast with its 90% interval, and total capacity."""
+    lines = pd.concat([
+        pd.DataFrame({"year": actual.index, "tonnes": actual.values, "series": "Actual"}),
+        pd.DataFrame({"year": demand.index, "tonnes": demand.values, "series": "Forecast"}),
+        pd.DataFrame({"year": [actual.index[0], demand.index[-1]], "tonnes": capacity, "series": "Total capacity"}),
+    ])
+    colors = alt.Scale(domain=["Actual", "Forecast", "Total capacity"], range=[DARK, PURPLE, GRAY])
+    band = alt.Chart(forecast.reset_index()).mark_area(color=LIGHT, opacity=0.6).encode(
+        x=year_axis(), y=alt.Y("lower_90:Q", title="Tonnes"), y2="upper_90:Q")
+    line = alt.Chart(lines).mark_line(strokeWidth=3).encode(
+        x=year_axis(), y="tonnes:Q",
+        color=alt.Color("series:N", scale=colors, legend=alt.Legend(title=None, orient="top")),
+        tooltip=["series", alt.Tooltip("year:Q", format="d"), alt.Tooltip("tonnes:Q", format=",.0f")])
+    return (band + line).properties(height=380)
+
+
+def line_chart(demand, capacity):
+    """Yearly demand of one treatment line; dark bars are above its capacity."""
+    data = pd.DataFrame({"year": demand.index.astype(str), "tonnes": demand.values,
+                         "status": np.where(demand > capacity, "Above capacity", "Within capacity")})
+    colors = alt.Scale(domain=["Within capacity", "Above capacity"], range=[LIGHT, DARK])
+    bars = alt.Chart(data).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
+        x=alt.X("year:N", title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("tonnes:Q", title="Tonnes"),
+        color=alt.Color("status:N", scale=colors, legend=alt.Legend(title=None, orient="top")),
+        tooltip=["year", alt.Tooltip("tonnes:Q", format=",.0f"), "status"])
+    limit = alt.Chart(pd.DataFrame({"capacity": [capacity]})).mark_rule(
+        color=PINK, strokeWidth=3, strokeDash=[6, 4]).encode(y="capacity:Q")
+    return (bars + limit).properties(height=320)
+
+
+def scenario_table(demand, daily_capacity):
+    """First incineration shortfall for every share and number of operating days."""
+    table = pd.DataFrame(index=[f"{share:.0%} share" for share in SHARES])
+    for days in DAY_OPTIONS:
+        results = [first_shortfall(demand * share, daily_capacity * days) for share in SHARES]
+        table[f"{days} days"] = ["Enough" if r is None else f"{r[0]}: short by {r[1]:,.0f} t" for r in results]
+    return table.style.map(lambda text: f"background-color: {'#F1ECFA' if text == 'Enough' else '#CDBDEE'}")
+
+
+def district_chart(data):
+    """Ten districts with the most waste."""
+    return alt.Chart(data.nlargest(10, "tonnes")).mark_bar(cornerRadiusEnd=4).encode(
+        x=alt.X("tonnes:Q", title="Tonnes"), y=alt.Y("district:N", sort="-x", title=None),
+        color=alt.Color("side:N", scale=alt.Scale(domain=["European", "Anatolian"], range=[PURPLE, LIGHT]),
+                        legend=alt.Legend(title=None, orient="top")),
+        tooltip=["district", "side", alt.Tooltip("tonnes:Q", format=",.0f")]).properties(height=380)
+
+
+def test_chart(series):
+    """Actual values and test forecasts, 2020-2025."""
+    data = test_forecasts(series).assign(Actual=series).reset_index(names="year")
+    data = data.melt("year", var_name="series", value_name="tonnes")
+    colors = alt.Scale(domain=["Actual", "ARIMA(0,1,0)", "GM(1,1)", "Last observation"],
+                       range=[DARK, PURPLE, PINK, GRAY])
+    return alt.Chart(data).mark_line(point=True, strokeWidth=3).encode(
+        x=alt.X("year:O", title=None, axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("tonnes:Q", title="Tonnes", scale=alt.Scale(zero=False)),
+        color=alt.Color("series:N", scale=colors, legend=alt.Legend(title=None, orient="top")),
+        tooltip=["series", "year", alt.Tooltip("tonnes:Q", format=",.0f")]).properties(height=340)
+
+
+# ---------- Inputs ----------
+yearly, districts, forecast = load_data()
+series = yearly["model_t"]
 
 with st.sidebar:
     st.header("Assumptions")
     increase = st.number_input("Yearly increase (t)", value=float(series.diff().mean()), step=100.0, format="%.0f")
     burn_share = st.slider("Incineration share (%)", 5, 40, 25) / 100
     days = st.slider("Operating days", 250, 365, 365)
-    incineration = st.number_input("Incineration capacity (t/day)", value=24)
-    sterilisation = st.number_input("Sterilisation capacity (t/day)", value=144)
+    incineration = st.number_input("Incineration capacity (t/day)", min_value=1, value=24)
+    sterilisation = st.number_input("Sterilisation capacity (t/day)", min_value=1, value=144)
 
 demand = pd.Series(series.iloc[-1] + increase * np.arange(1, 11), index=forecast.index)
+total_capacity = (incineration + sterilisation) * days
+
+# ---------- Page ----------
+st.title("Istanbul Medical Waste Forecast")
+st.caption("When will the Odayeri treatment site run out of capacity? Change the assumptions on the left.")
+
+cards = st.columns(4)
+cards[0].metric("Waste in 2025", f"{series.iloc[-1]:,.0f} t", border=True, height="stretch")
+cards[1].metric("Forecast for 2035", f"{demand.iloc[-1]:,.0f} t",
+                f"{demand.iloc[-1] / series.iloc[-1] - 1:+.0%} from 2025", delta_color="off", border=True, height="stretch")
+cards[2].metric("Total capacity used in 2035", f"{demand.iloc[-1] / total_capacity:.0%}", border=True, height="stretch")
+cards[3].metric("Safe incineration share", f"{min(incineration * days / demand.max(), 1):.1%}", border=True, height="stretch",
+                help="With this share or less, incineration is enough until 2035.")
 
 st.subheader("Odayeri capacity")
-left, middle, right = st.columns(3)
-with left:
-    show_capacity("Total", demand, (incineration + sterilisation) * days)
-with middle:
-    show_capacity("Incineration", demand * burn_share, incineration * days)
-with right:
-    show_capacity("Sterilisation", demand * (1 - burn_share), sterilisation * days)
+lines = {
+    "Total": (demand, total_capacity),
+    "Incineration": (demand * burn_share, incineration * days),
+    "Sterilisation": (demand * (1 - burn_share), sterilisation * days),
+}
+for column, (name, (line_demand, capacity)) in zip(st.columns(3), lines.items()):
+    with column:
+        show_capacity(name, line_demand, capacity)
 
-st.subheader("Yearly waste (t)")
-chart = pd.DataFrame({
-    "Actual": series,
-    "Forecast": demand,
-    "90% lower limit": forecast["lower_90"],
-    "90% upper limit": forecast["upper_90"],
-})
-chart.index = chart.index.astype(str)
-st.line_chart(chart, color=["#3B2A6B", "#8E7CC3", "#D3C7EC", "#D3C7EC"])
+forecast_tab, capacity_tab, district_tab, model_tab, about_tab = st.tabs(
+    ["Forecast", "Capacity", "Districts", "Models", "About"])
 
-st.subheader("Model errors")
-st.table(model_errors(series).style.format("{:.1f}"))
+with forecast_tab:
+    st.altair_chart(forecast_chart(series, demand, forecast, total_capacity), width="stretch")
+    st.caption("The shaded area is the 90% interval of the base forecast. It does not change with the yearly increase.")
+    table = pd.DataFrame({"Forecast (t)": demand, "90% lower limit (t)": forecast["lower_90"],
+                          "90% upper limit (t)": forecast["upper_90"]})
+    with st.expander("Show the numbers"):
+        st.dataframe(table.style.format("{:,.0f}"), width="stretch")
+        st.download_button("Download as CSV", table.round(0).to_csv(), "forecast.csv", "text/csv")
+
+with capacity_tab:
+    line = st.segmented_control("Treatment line", list(lines), default="Incineration", required=True)
+    st.altair_chart(line_chart(*lines[line]), width="stretch")
+    st.caption("The dashed line is the yearly capacity.")
+    st.markdown("**First incineration shortfall in nine scenarios**")
+    st.table(scenario_table(demand, incineration))
+
+with district_tab:
+    year = st.select_slider("Year", sorted(districts["year"].unique()), value=2025)
+    selected = districts[districts["year"] == year]
+    st.altair_chart(district_chart(selected), width="stretch")
+    european = selected.loc[selected["side"] == "European", "tonnes"].sum() / selected["tonnes"].sum()
+    st.caption(f"The European side produced {european:.0%} of the waste in {year}.")
+    if year == 2021:
+        st.info("The 2021 record looks incomplete on the European side, so the models use an interpolated total.")
+    if year == 2022:
+        st.info("District values come from the portal (36,322 t in total). The models use 31,441 t for 2022.")
+
+with model_tab:
+    st.markdown("The models were trained on 2004-2019 and tested on 2020-2025. **Lower errors are better.**")
+    st.altair_chart(test_chart(series), width="stretch")
+    st.table(model_errors(series).style.format("{:,.1f}").highlight_min(color="#CDBDEE"))
+    st.caption("2021 is not tested because its value is interpolated.")
+
+with about_tab:
+    st.markdown("""
+**Data:** İBB Open Data Portal, 39 districts, 2004-2025. Five problems in the data were corrected.
+
+**Forecast:** ARIMA(0,1,0) with drift adds the average yearly increase to the last value.
+The 90% interval comes from 5,000 bootstrap paths.
+
+**Capacity:** Daily capacity multiplied by operating days. İSTAÇ publications give the incineration share as
+15%, 20% and 25%. No official number of operating days was found.
+
+**Limits:** There are only 22 yearly values, 2021 is interpolated, and daily or seasonal peaks are not covered.
+
+ISL467E Term Project, Şevval Elif Kurnaz and Zeynep Özyürek
+""")
