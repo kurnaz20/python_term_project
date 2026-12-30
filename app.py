@@ -3,6 +3,9 @@ ISL467E Term Project: medical waste forecast for Istanbul and Odayeri capacity
 Şevval Elif Kurnaz, Zeynep Özyürek
 """
 
+from base64 import b64encode
+from pathlib import Path
+
 import altair as alt
 import numpy as np
 import pandas as pd
@@ -33,6 +36,13 @@ def first_shortfall(demand, capacity):
 
 
 # ---------- Page parts ----------
+def add_background():
+    """Apply the style sheet and put the background drawing into it."""
+    image = b64encode(Path("assets/background.svg").read_bytes()).decode()
+    css = Path("assets/style.css").read_text().replace("BACKGROUND_IMAGE", f"data:image/svg+xml;base64,{image}")
+    st.html(f"<style>{css}</style>")
+
+
 def show_capacity(name, demand, capacity):
     """Show one treatment line as a coloured box."""
     shortfall = first_shortfall(demand, capacity)
@@ -124,8 +134,10 @@ demand = pd.Series(series.iloc[-1] + increase * np.arange(1, 11), index=forecast
 total_capacity = (incineration + sterilisation) * days
 
 # ---------- Page ----------
-st.title("Istanbul Medical Waste Forecast")
-st.caption("When will the Odayeri treatment site run out of capacity? Change the assumptions on the left.")
+add_background()
+with st.container(key="banner"):
+    st.title("Istanbul Medical Waste Forecast")
+    st.caption("When will the Odayeri treatment site run out of capacity? Change the assumptions on the left.")
 
 cards = st.columns(4)
 cards[0].metric("Waste, 2025", f"{series.iloc[-1]:,.0f} t", border=True, height="stretch")
